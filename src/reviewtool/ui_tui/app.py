@@ -810,6 +810,7 @@ class ReviewTuiApp(App[int]):
             self.notify(str(exc), severity="error")
             return
         self._refresh_all()
+        self.query_one("#commit_input", TextArea).focus()
 
     def _unstage_all_hotkey(self) -> None:
         try:

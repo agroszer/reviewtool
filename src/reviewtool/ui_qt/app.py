@@ -774,6 +774,7 @@ class MainWindow(QMainWindow):
 
     def _on_stage_all(self) -> None:
         self._safe_vcs_call(self.session.stage_all)
+        self.txt_commit.setFocus()
 
     def _on_unstage_all(self) -> None:
         self._safe_vcs_call(self.session.unstage_all)
