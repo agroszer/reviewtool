@@ -12,7 +12,12 @@ from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
 from reviewtool.config import ColorSchemeConfig, DARK_COLOR_SCHEME
-from reviewtool.diff import compute_expand_dividers, extract_word_at_column
+from reviewtool.diff import (
+    compute_expand_dividers,
+    extract_exact_word_at_column,
+    extract_word_at_column,
+    find_word_occurrence_spans,
+)
 from reviewtool.models import (
     DiffLine,
     ExpandDivider,
@@ -67,6 +72,8 @@ class DiffOptionList(OptionList):
         self.selected_lines_by_hunk: dict[int, set[int]] = {}
         self.word_col: int = 1
         self._active_row_idx: int = 0
+        self._active_word: str = ""
+        self._word_hit_rows: set[int] = set()
         self._lexer: Lexer = get_lexer_for_path("")
 
     def render_file_diff(
@@ -83,6 +90,8 @@ class DiffOptionList(OptionList):
         self.clear_options()
         self.rows.clear()
         self.selected_lines_by_hunk.clear()
+        self._active_word = ""
+        self._word_hit_rows.clear()
         self.file_diff = file_diff
         self.render_mode = render_mode
         if colors is not None:
@@ -140,6 +149,7 @@ class DiffOptionList(OptionList):
             )
             self._active_row_idx = target
             self.highlighted = target
+            self._sync_word_occurrences(old_idx=target, new_idx=target)
             if not reset_cursor and self.is_mounted:
                 self.scroll_to(y=saved_scroll_y, animate=False)
                 self.scroll_to_highlight()
@@ -323,6 +333,17 @@ class DiffOptionList(OptionList):
                         char_bg[pos] = word_bg
                         char_bold[pos] = True
 
+            if len(self._active_word) >= 2:
+                occ_bg = "#515c6a" if self.dark_theme else "#fff2a8"
+                occ_fg = "#ffffff" if self.dark_theme else "#000000"
+                for s_idx, e_idx in find_word_occurrence_spans(
+                    code, self._active_word
+                ):
+                    for pos in range(max(0, s_idx), min(n_chars, e_idx)):
+                        char_bg[pos] = occ_bg
+                        char_fg[pos] = occ_fg
+                        char_bold[pos] = True
+
             if 0 <= cursor_pos < n_chars:
                 char_reverse[cursor_pos] = True
                 char_bold[cursor_pos] = True
@@ -466,16 +487,38 @@ class DiffOptionList(OptionList):
             return ""
         return extract_word_at_column(row.raw_code, self.word_col)
 
+    def _exact_current_word(self) -> str:
+        row = self.current_row()
+        if row is None or row.row_kind != "line":
+            return ""
+        word = extract_exact_word_at_column(row.raw_code, self.word_col)
+        return word if len(word) >= 2 else ""
+
+    def _sync_word_occurrences(self, old_idx: int, new_idx: int) -> None:
+        new_word = self._exact_current_word()
+        dirty: set[int] = {old_idx, new_idx}
+        if new_word != self._active_word:
+            dirty.update(self._word_hit_rows)
+            self._active_word = new_word
+            self._word_hit_rows = set()
+            if new_word:
+                for idx, row in enumerate(self.rows):
+                    if row.row_kind == "line" and find_word_occurrence_spans(
+                        row.raw_code, new_word
+                    ):
+                        self._word_hit_rows.add(idx)
+                dirty.update(self._word_hit_rows)
+        for idx in sorted(dirty):
+            self._refresh_row_at(idx)
+
     def refresh_active_cursor(self) -> None:
-        """Re-render only the old and new active rows in-place when row/col moves."""
+        """Re-render active rows and any rows whose word-occurrence highlight changed."""
         if self.file_diff is None or self.option_count == 0:
             return
         old_idx = self._active_row_idx
         new_idx = self.highlighted if self.highlighted is not None else 0
         self._active_row_idx = new_idx
-        if old_idx != new_idx:
-            self._refresh_row_at(old_idx)
-        self._refresh_row_at(new_idx)
+        self._sync_word_occurrences(old_idx=old_idx, new_idx=new_idx)
 
     def action_cursor_down(self) -> None:
         """Move highlight down one line without wrapping around at the bottom."""

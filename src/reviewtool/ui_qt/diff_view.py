@@ -29,7 +29,12 @@ from PyQt6.QtWidgets import (
 from pygments.lexer import Lexer
 
 from reviewtool.config import ColorSchemeConfig, DARK_COLOR_SCHEME
-from reviewtool.diff import compute_expand_dividers, extract_word_at_column
+from reviewtool.diff import (
+    compute_expand_dividers,
+    extract_exact_word_at_column,
+    extract_word_at_column,
+    find_word_occurrence_spans,
+)
 from reviewtool.models import (
     DiffLine,
     ExpandDivider,
@@ -582,10 +587,10 @@ class DiffViewWidget(QPlainTextEdit):
         return QColor(self.colors.fg)
 
     def _handle_cursor_changed(self) -> None:
-        self._highlight_current_line()
         cur = self.textCursor()
         block_num = cur.blockNumber()
         if block_num < 0 or block_num >= len(self.rows):
+            self._highlight_current_line("")
             return
         row = self.rows[block_num]
         col_in_block = cur.positionInBlock()
@@ -603,7 +608,18 @@ class DiffViewWidget(QPlainTextEdit):
                 target_ln = self.file_diff.hunks[row.hunk_index].new_start or 1
 
         word = extract_word_at_column(row.raw_code, code_col_1based)
+        exact_word = (
+            extract_exact_word_at_column(row.raw_code, code_col_1based)
+            if row.row_kind == "line"
+            else ""
+        )
         sel_text = cur.selectedText().replace("\u2029", "\n").strip()
+        highlight_word = (
+            sel_text
+            if (sel_text and sel_text.isidentifier())
+            else exact_word
+        )
+        self._highlight_current_line(highlight_word)
 
         if self.on_cursor_changed is not None:
             self.on_cursor_changed(
@@ -616,7 +632,8 @@ class DiffViewWidget(QPlainTextEdit):
                 row.raw_code,
             )
 
-    def _highlight_current_line(self) -> None:
+    def _highlight_current_line(self, highlight_word: str = "") -> None:
+        extra: list[QTextEdit.ExtraSelection] = []
         selection = QTextEdit.ExtraSelection()
         cur_bg = QColor(
             "#2a2d2e" if self.colors.is_dark else "#e8f2ff"
@@ -639,7 +656,37 @@ class DiffViewWidget(QPlainTextEdit):
         )
         selection.cursor = cur
         selection.cursor.clearSelection()
-        self.setExtraSelections([selection])
+        extra.append(selection)
+
+        if len(highlight_word) >= 2:
+            occ_bg = QColor("#515c6a" if self.colors.is_dark else "#fff2a8")
+            occ_fg = QColor("#ffffff" if self.colors.is_dark else "#000000")
+            doc = self.document()
+            for r_idx, row in enumerate(self.rows):
+                if row.row_kind != "line" or not row.raw_code:
+                    continue
+                spans = find_word_occurrence_spans(
+                    row.raw_code, highlight_word
+                )
+                if not spans:
+                    continue
+                block = doc.findBlockByNumber(r_idx)
+                if not block.isValid():
+                    continue
+                b_pos = block.position() + row.prefix_len
+                for s_idx, e_idx in spans:
+                    occ_sel = QTextEdit.ExtraSelection()
+                    occ_sel.format.setBackground(occ_bg)
+                    occ_sel.format.setForeground(occ_fg)
+                    occ_cur = QTextCursor(doc)
+                    occ_cur.setPosition(b_pos + s_idx)
+                    occ_cur.setPosition(
+                        b_pos + e_idx, QTextCursor.MoveMode.KeepAnchor
+                    )
+                    occ_sel.cursor = occ_cur
+                    extra.append(occ_sel)
+
+        self.setExtraSelections(extra)
         self.gutter.update()
 
     def current_hunk_and_selected_lines(

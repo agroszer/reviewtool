@@ -5,7 +5,9 @@ from reviewtool.diff import (
     build_partial_patch,
     compute_expand_dividers,
     expand_divider_in_diff,
+    extract_exact_word_at_column,
     extract_word_at_column,
+    find_word_occurrence_spans,
     parse_unified_diff,
 )
 
@@ -93,3 +95,9 @@ def test_extract_word_at_column() -> None:
     assert extract_word_at_column(line, 6) == "result_val"
     assert extract_word_at_column(line, 20) == "compute_total"
     assert extract_word_at_column(line, 34) == "foo_bar"
+    assert extract_exact_word_at_column(line, 1) == ""
+    assert extract_exact_word_at_column(line, 16) == ""
+    assert extract_exact_word_at_column(line, 6) == "result_val"
+    assert find_word_occurrence_spans(
+        "foo = foo_bar + foo(foo)", "foo"
+    ) == [(0, 3), (16, 19), (20, 23)]

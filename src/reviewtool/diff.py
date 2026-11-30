@@ -431,14 +431,32 @@ def apply_reverse_hunk_to_lines(
 
 def extract_word_at_column(line_text: str, col_1based: int) -> str:
     """Extract the identifier (`[A-Za-z0-9_]+`) under or nearest `col_1based`."""
+    exact = extract_exact_word_at_column(line_text, col_1based)
+    if exact:
+        return exact
+    first_match = _IDENT_RE.search(line_text)
+    return first_match.group(0) if first_match else ""
+
+
+def extract_exact_word_at_column(line_text: str, col_1based: int) -> str:
+    """Extract the identifier (`[A-Za-z0-9_]+`) strictly touching `col_1based`."""
     if not line_text:
         return ""
-    idx = max(0, min(len(line_text) - 1, col_1based - 1))
+    idx = max(0, min(len(line_text), col_1based - 1))
     for match in _IDENT_RE.finditer(line_text):
         start, end = match.span()
         if start <= idx < end:
             return match.group(0)
         if idx == end and end > start:
             return match.group(0)
-    first_match = _IDENT_RE.search(line_text)
-    return first_match.group(0) if first_match else ""
+    return ""
+
+
+def find_word_occurrence_spans(
+    line_text: str, word: str
+) -> list[tuple[int, int]]:
+    """Return `(start, end)` spans of whole-word occurrences of `word` in `line_text`."""
+    if not line_text or not word:
+        return []
+    pattern = re.compile(rf"\b{re.escape(word)}\b")
+    return [m.span() for m in pattern.finditer(line_text)]
