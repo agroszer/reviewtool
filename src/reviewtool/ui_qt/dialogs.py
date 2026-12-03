@@ -86,7 +86,12 @@ class CommandOutputDialog(QDialog):
         self.progress.setVisible(False)
         status_text = "Failed" if is_error else "Succeeded"
         self.setWindowTitle(f"Running command — {status_text}")
-        self.header.setText(f"<b>Running command — {status_text}</b>")
+        if is_error:
+            self.header.setText(
+                f'<b style="color: red;">Running command — {status_text}</b>'
+            )
+        else:
+            self.header.setText(f"<b>Running command — {status_text}</b>")
         body = output.strip() or "(no output)"
         self.editor.setPlainText(f"$ {self.cmd_str}\n\n{body}")
         self.buttons.setEnabled(True)

@@ -102,9 +102,12 @@ class CommandOutputModal(ModalScreen[None]):
         self.is_error = is_error
         self.query_one("#modal_spinner", LoadingIndicator).display = False
         status = "Failed" if is_error else "Succeeded"
-        self.query_one("#modal_cmd_lbl", Label).update(
-            f"Running command — {status}"
-        )
+        lbl = self.query_one("#modal_cmd_lbl", Label)
+        header_text = f"Running command — {status}"
+        if is_error:
+            lbl.update(Text(header_text, style="bold red"))
+        else:
+            lbl.update(header_text)
         log = self.query_one("#modal_log", RichLog)
         log.clear()
         text = output.strip() or "(no output)"

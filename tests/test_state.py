@@ -1,13 +1,20 @@
 """Tests for ReviewSession caching, hide_viewed filter, and CLI selection."""
 
+import asyncio
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
+
+from PyQt6.QtWidgets import QApplication
+from textual.app import App
+from textual.widgets import Label
 
 from reviewtool.cli import build_arg_parser, select_frontend
 from reviewtool.config import ConfigManager
 from reviewtool.models import DiffHunk, DiffLine, FileDiff, FileEntry, ToolSpec
 from reviewtool.state import ReviewSession
 from reviewtool.tools import ToolRunResult
+from reviewtool.ui_qt.dialogs import CommandOutputDialog, ToolOutputDialog
 from reviewtool.ui_tui.app import CommandOutputModal, ReviewTuiApp, ToolOutputModal
 from reviewtool.ui_tui.diff_pane import DiffOptionList
 from reviewtool.vcs.base import VCSBackend
@@ -195,3 +202,51 @@ def test_tui_widgets_instantiate_and_render(tmp_path: Path) -> None:
     t_modal = ToolOutputModal(res)
     assert t_modal.cmd_str == "echo hi"
     assert "hi" in t_modal.output
+
+
+def test_command_output_dialog_warns_red_bold_on_error() -> None:
+    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    dlg = CommandOutputDialog("git push", running=True)
+    assert dlg.header.text() == "<b>Running command</b>"
+
+    dlg.set_result("pushed", is_error=False)
+    assert dlg.header.text() == "<b>Running command — Succeeded</b>"
+
+    dlg.set_result("rejected", is_error=True)
+    assert dlg.header.text() == '<b style="color: red;">Running command — Failed</b>'
+
+    tool = ToolSpec(key="t", name="Test", command="false", mode="output")
+    res = ToolRunResult(
+        tool=tool, argv=["false"], returncode=1, stdout="", stderr="boom\n"
+    )
+    t_dlg = ToolOutputDialog(res)
+    assert (
+        t_dlg.header.text() == '<b style="color: red;">Running command — Failed</b>'
+    )
+
+
+def test_command_output_modal_warns_red_bold_on_error() -> None:
+    async def _run() -> None:
+        app: App[None] = App()
+        async with app.run_test() as pilot:
+            err_modal = CommandOutputModal("git push", output="err", is_error=True)
+            app.push_screen(err_modal)
+            await pilot.pause()
+            lbl = err_modal.query_one("#modal_cmd_lbl", Label)
+            visual = lbl.visual
+            assert str(visual) == "Running command — Failed"
+            assert any(span.style == "bold red" for span in visual.spans)
+
+            ok_modal = CommandOutputModal("git push", output="ok", is_error=False)
+            app.push_screen(ok_modal)
+            await pilot.pause()
+            ok_lbl = ok_modal.query_one("#modal_cmd_lbl", Label)
+            ok_visual = ok_lbl.visual
+            assert str(ok_visual) == "Running command — Succeeded"
+            assert not any(span.style == "bold red" for span in ok_visual.spans)
+
+    asyncio.run(_run())
