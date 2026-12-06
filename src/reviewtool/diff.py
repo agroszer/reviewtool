@@ -399,6 +399,36 @@ def build_partial_patch(
     return "\n".join(patch_lines) + "\n"
 
 
+def apply_forward_hunk_to_lines(
+    old_lines: list[str],
+    hunk: DiffHunk,
+    selected_line_indices: set[int] | None = None,
+) -> list[str]:
+    """Apply a forward hunk or selected lines directly to in-memory old lines."""
+    result = list(old_lines)
+    insert_pos = max(0, hunk.old_start - 1)
+    span_len = hunk.old_count
+
+    replacement: list[str] = []
+    for idx, dline in enumerate(hunk.lines):
+        if dline.kind == "meta":
+            continue
+        is_selected = (
+            selected_line_indices is None or idx in selected_line_indices
+        )
+        if dline.kind == "context":
+            replacement.append(dline.text)
+        elif dline.kind == "del":
+            if not is_selected:
+                replacement.append(dline.text)
+        elif dline.kind == "add":
+            if is_selected:
+                replacement.append(dline.text)
+
+    result[insert_pos : insert_pos + span_len] = replacement
+    return result
+
+
 def apply_reverse_hunk_to_lines(
     working_lines: list[str],
     hunk: DiffHunk,
@@ -427,6 +457,50 @@ def apply_reverse_hunk_to_lines(
 
     result[insert_pos : insert_pos + span_len] = replacement
     return result
+
+
+def diff_bytes_to_file_diff(
+    old_bytes: bytes | None,
+    new_bytes: bytes | None,
+    rel_path: str,
+    context_lines: int = 3,
+    full_file: bool = False,
+) -> FileDiff:
+    """Build a parsed FileDiff comparing two raw byte snapshots."""
+    if (old_bytes is not None and b"\x00" in old_bytes[:8192]) or (
+        new_bytes is not None and b"\x00" in new_bytes[:8192]
+    ):
+        return FileDiff(path=rel_path, is_binary=True)
+
+    old_lines = (
+        old_bytes.decode("utf-8", errors="replace").splitlines()
+        if old_bytes is not None
+        else []
+    )
+    new_lines = (
+        new_bytes.decode("utf-8", errors="replace").splitlines()
+        if new_bytes is not None
+        else []
+    )
+
+    fromfile = "/dev/null" if old_bytes is None else f"a/{rel_path}"
+    tofile = "/dev/null" if new_bytes is None else f"b/{rel_path}"
+    ctx = 999999 if full_file else max(0, context_lines)
+
+    raw_lines = list(
+        difflib.unified_diff(
+            old_lines,
+            new_lines,
+            fromfile=fromfile,
+            tofile=tofile,
+            n=ctx,
+            lineterm="",
+        )
+    )
+    fdiff = parse_unified_diff("\n".join(raw_lines), rel_path)
+    if new_bytes is not None:
+        fdiff.total_new_lines = len(new_lines)
+    return fdiff
 
 
 def extract_word_at_column(line_text: str, col_1based: int) -> str:
