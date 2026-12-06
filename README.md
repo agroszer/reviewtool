@@ -1,5 +1,7 @@
 # reviewtool
 
+**git-gui** on steroids with SVN support.
+
 Local pre-commit code review and staging tool for **Git** and **Subversion (SVN)** repositories, combining a **git-gui** style two-pane staging/commit workflow with **GitLab MR** style per-file `Viewed` tracking, configurable inline diff context, and external tool launching.
 
 Includes both a **PyQt6 Desktop GUI** and a **Textual TUI** powered by a shared headless core.
