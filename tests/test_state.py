@@ -7,7 +7,8 @@ from unittest.mock import MagicMock
 
 from PyQt6.QtWidgets import QApplication
 from textual.app import App
-from textual.widgets import Label
+from textual.containers import Horizontal
+from textual.widgets import Input, Label
 
 from reviewtool.cli import build_arg_parser, select_frontend
 from reviewtool.config import ConfigManager
@@ -15,6 +16,7 @@ from reviewtool.models import DiffHunk, DiffLine, FileDiff, FileEntry, ToolSpec
 from reviewtool.state import ReviewSession
 from reviewtool.tools import ToolRunResult
 from reviewtool.ui_qt.dialogs import CommandOutputDialog, ToolOutputDialog
+from reviewtool.ui_qt.diff_view import DiffViewWidget
 from reviewtool.ui_tui.app import CommandOutputModal, ReviewTuiApp, ToolOutputModal
 from reviewtool.ui_tui.diff_pane import DiffOptionList
 from reviewtool.vcs.base import VCSBackend
@@ -250,3 +252,149 @@ def test_command_output_modal_warns_red_bold_on_error() -> None:
             assert not any(span.style == "bold red" for span in ok_visual.spans)
 
     asyncio.run(_run())
+
+
+def test_tui_diff_find_bar_and_navigation(tmp_path: Path) -> None:
+    cfg = ConfigManager(
+        config_path=tmp_path / "config.ini",
+        tools_path=tmp_path / "tools.ini",
+    )
+    cfg.load()
+    vcs = MagicMock(spec=VCSBackend)
+    vcs.repo_root = tmp_path
+    vcs.name = "git"
+    vcs.supports_amend = True
+    vcs.supports_push = False
+    vcs.get_branch_or_info.return_value = "main"
+
+    entry = FileEntry(path="sample.py", status="M", staged=False)
+    vcs.scan_status.return_value = ([entry], [])
+    vcs.get_diff.return_value = FileDiff(
+        path="sample.py",
+        hunks=[
+            DiffHunk(
+                old_start=1,
+                old_count=3,
+                new_start=1,
+                new_count=3,
+                lines=[
+                    DiffLine(
+                        kind="context",
+                        text="foo = 1",
+                        old_lineno=1,
+                        new_lineno=1,
+                    ),
+                    DiffLine(kind="del", text="bar = Foo + 2", old_lineno=2),
+                    DiffLine(kind="add", text="bar = foo + foo", new_lineno=2),
+                ],
+            )
+        ],
+    )
+    session = ReviewSession(vcs=vcs, config=cfg)
+
+    async def _run() -> None:
+        app = ReviewTuiApp(session)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.pause()
+
+            find_bar = app.query_one("#find_bar", Horizontal)
+            diff_list = app.query_one("#diff_list", DiffOptionList)
+            find_input = app.query_one("#find_input", Input)
+            find_count = app.query_one("#find_count", Label)
+            assert find_bar.display is False
+
+            await pilot.press("ctrl+f")
+            await pilot.pause()
+            assert find_bar.display is True
+            assert app.focused is find_input
+
+            # Type "foo" (includes 'f' and 'o' which are app hotkeys!)
+            await pilot.press("f", "o", "o")
+            await pilot.pause()
+            assert find_input.value == "foo"
+            assert diff_list.search_status() == (1, 4)
+            assert str(find_count.visual) == "1/4"
+            assert diff_list.highlighted == 1
+            assert diff_list.word_col == 1
+
+            # Next match via Enter
+            await pilot.press("enter")
+            await pilot.pause()
+            assert diff_list.search_status() == (2, 4)
+            assert diff_list.highlighted == 2
+            assert diff_list.word_col == 7
+
+            # Previous match via Shift+F3
+            await pilot.press("shift+f3")
+            await pilot.pause()
+            assert diff_list.search_status() == (1, 4)
+            assert diff_list.highlighted == 1
+
+            # Case-sensitive search
+            cur, total = diff_list.set_search_query("foo", case_sensitive=True)
+            assert (cur, total) == (1, 3)
+
+            # Escape closes find bar and returns focus to diff_list
+            await pilot.press("escape")
+            await pilot.pause()
+            assert find_bar.display is False
+            assert app.focused is diff_list
+            assert diff_list.search_status() == (0, 0)
+
+    asyncio.run(_run())
+
+
+def test_qt_diff_view_find_and_navigation(tmp_path: Path) -> None:
+    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    cfg = ConfigManager(
+        config_path=tmp_path / "config.ini",
+        tools_path=tmp_path / "tools.ini",
+    )
+    cfg.load()
+    diff_view = DiffViewWidget()
+    sample_diff = FileDiff(
+        path="sample.py",
+        hunks=[
+            DiffHunk(
+                old_start=1,
+                old_count=2,
+                new_start=1,
+                new_count=2,
+                lines=[
+                    DiffLine(
+                        kind="context",
+                        text="alpha = Foo",
+                        old_lineno=1,
+                        new_lineno=1,
+                    ),
+                    DiffLine(kind="add", text="beta = foo + foo", new_lineno=2),
+                ],
+            )
+        ],
+    )
+    diff_view.render_diff(
+        sample_diff,
+        render_mode="full",
+        is_staged=False,
+        dark_theme=True,
+        colors=cfg.colors,
+    )
+
+    assert diff_view.set_search_query("foo") == (1, 3)
+    assert diff_view.textCursor().blockNumber() == 1
+    assert diff_view.step_search_match(1) == (2, 3)
+    assert diff_view.textCursor().blockNumber() == 2
+    assert diff_view.step_search_match(1) == (3, 3)
+    assert diff_view.step_search_match(1) == (1, 3)
+    assert diff_view.step_search_match(-1) == (3, 3)
+
+    assert diff_view.set_search_query("Foo", case_sensitive=True) == (1, 1)
+    assert diff_view.textCursor().blockNumber() == 1
+
+    diff_view.clear_search()
+    assert diff_view.search_status() == (0, 0)

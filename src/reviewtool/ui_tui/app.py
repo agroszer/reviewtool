@@ -430,6 +430,32 @@ class ReviewTuiApp(App[int]):
         text-wrap: nowrap;
         text-overflow: clip;
     }
+    #find_bar {
+        height: 3;
+        display: none;
+        align: left middle;
+        background: $surface;
+        padding: 0 1;
+    }
+    #find_input {
+        width: 1fr;
+    }
+    #find_count {
+        width: auto;
+        min-width: 8;
+        padding: 0 1;
+        content-align: center middle;
+        color: $text-muted;
+    }
+    #chk_find_case {
+        width: auto;
+        margin: 0 1 0 0;
+    }
+    .find_btn {
+        min-width: 6;
+        width: auto;
+        margin-left: 1;
+    }
     #loading_box {
         height: 3;
         align: center middle;
@@ -515,6 +541,9 @@ class ReviewTuiApp(App[int]):
         Binding("m", "cycle_render_mode", "Render Mode"),
         Binding("c", "cycle_color_scheme", "Color Scheme"),
         Binding("ctrl+c", "copy_diff_text", "Copy Diff"),
+        Binding("ctrl+f", "open_find", "Find"),
+        Binding("f3", "find_next", "Find Next", show=False),
+        Binding("shift+f3", "find_prev", "Find Prev", show=False),
         Binding(" left_square_bracket", "dec_context", "-Context"),
         Binding("right_square_bracket", "inc_context", "+Context"),
         Binding("less_than_sign", "narrow_left_pane", "Narrow Lists"),
@@ -569,6 +598,16 @@ class ReviewTuiApp(App[int]):
                     yield Label(
                         " Scanning repository status...", id="loading_label"
                     )
+                with Horizontal(id="find_bar"):
+                    yield Input(
+                        placeholder="Find in diff...",
+                        id="find_input",
+                    )
+                    yield Label("", id="find_count")
+                    yield Checkbox("Aa", value=False, id="chk_find_case")
+                    yield Button("Prev", id="btn_find_prev", classes="find_btn")
+                    yield Button("Next", id="btn_find_next", classes="find_btn")
+                    yield Button("×", id="btn_find_close", classes="find_btn")
                 yield DiffOptionList(id="diff_list")
         yield Static("", id="status_line")
         yield Footer()
@@ -710,6 +749,10 @@ class ReviewTuiApp(App[int]):
             colors=self.session.config.colors,
             dark_theme=dark,
         )
+        if self.query_one("#find_bar", Horizontal).display:
+            cur_m, total_m = diff_list.search_status()
+            query = self.query_one("#find_input", Input).value
+            self._update_find_count(cur_m, total_m, query)
         self._update_cursor_from_diff()
 
     def _update_cursor_from_diff(self) -> None:
@@ -765,6 +808,15 @@ class ReviewTuiApp(App[int]):
                 self._refresh_diff()
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if event.checkbox.id == "chk_find_case":
+            inp = self.query_one("#find_input", Input)
+            diff_list = self.query_one("#diff_list", DiffOptionList)
+            cur_m, total_m = diff_list.set_search_query(
+                inp.value, case_sensitive=event.value, jump=True
+            )
+            self._update_find_count(cur_m, total_m, inp.value)
+            self._update_cursor_from_diff()
+            return
         if event.checkbox.id == "chk_amend":
             if event.value:
                 commit_input = self.query_one("#commit_input", TextArea)
@@ -779,8 +831,31 @@ class ReviewTuiApp(App[int]):
                 return
             self._refresh_all()
 
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "find_input":
+            diff_list = self.query_one("#diff_list", DiffOptionList)
+            case_sensitive = self.query_one("#chk_find_case", Checkbox).value
+            cur_m, total_m = diff_list.set_search_query(
+                event.value, case_sensitive=case_sensitive, jump=True
+            )
+            self._update_find_count(cur_m, total_m, event.value)
+            self._update_cursor_from_diff()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "find_input":
+            self.action_find_next()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id
+        if btn_id == "btn_find_prev":
+            self.action_find_prev()
+            return
+        if btn_id == "btn_find_next":
+            self.action_find_next()
+            return
+        if btn_id == "btn_find_close":
+            self._close_find_bar()
+            return
         if btn_id == "btn_signoff":
             commit_input = self.query_one("#commit_input", TextArea)
             line = self.session.vcs.get_signoff_line()
@@ -1007,6 +1082,70 @@ class ReviewTuiApp(App[int]):
             self.copy_to_clipboard(text)
             self.notify("Copied diff text to clipboard")
 
+    def _update_find_count(self, cur: int, total: int, query: str) -> None:
+        lbl = self.query_one("#find_count", Label)
+        if not query:
+            lbl.update("")
+        elif total == 0:
+            lbl.update(Text("0/0", style="bold red"))
+        else:
+            lbl.update(f"{cur}/{total}")
+
+    def action_open_find(self) -> None:
+        find_bar = self.query_one("#find_bar", Horizontal)
+        find_bar.display = True
+        inp = self.query_one("#find_input", Input)
+        inp.focus()
+        if inp.value:
+            inp.action_select_all()
+            diff_list = self.query_one("#diff_list", DiffOptionList)
+            case_sensitive = self.query_one("#chk_find_case", Checkbox).value
+            cur_m, total_m = diff_list.set_search_query(
+                inp.value, case_sensitive=case_sensitive, jump=True
+            )
+            self._update_find_count(cur_m, total_m, inp.value)
+            self._update_cursor_from_diff()
+
+    def _close_find_bar(self) -> None:
+        find_bar = self.query_one("#find_bar", Horizontal)
+        if not find_bar.display:
+            return
+        find_bar.display = False
+        diff_list = self.query_one("#diff_list", DiffOptionList)
+        diff_list.clear_search()
+        self.query_one("#find_count", Label).update("")
+        diff_list.focus()
+
+    def action_find_next(self) -> None:
+        diff_list = self.query_one("#diff_list", DiffOptionList)
+        inp = self.query_one("#find_input", Input)
+        if diff_list._search_query:
+            cur_m, total_m = diff_list.step_search_match(1)
+            self._update_find_count(cur_m, total_m, diff_list._search_query)
+            self._update_cursor_from_diff()
+        elif inp.value and self.query_one("#find_bar", Horizontal).display:
+            case_sensitive = self.query_one("#chk_find_case", Checkbox).value
+            cur_m, total_m = diff_list.set_search_query(
+                inp.value, case_sensitive=case_sensitive, jump=True
+            )
+            self._update_find_count(cur_m, total_m, inp.value)
+            self._update_cursor_from_diff()
+
+    def action_find_prev(self) -> None:
+        diff_list = self.query_one("#diff_list", DiffOptionList)
+        inp = self.query_one("#find_input", Input)
+        if diff_list._search_query:
+            cur_m, total_m = diff_list.step_search_match(-1)
+            self._update_find_count(cur_m, total_m, diff_list._search_query)
+            self._update_cursor_from_diff()
+        elif inp.value and self.query_one("#find_bar", Horizontal).display:
+            case_sensitive = self.query_one("#chk_find_case", Checkbox).value
+            cur_m, total_m = diff_list.set_search_query(
+                inp.value, case_sensitive=case_sensitive, jump=True
+            )
+            self._update_find_count(cur_m, total_m, inp.value)
+            self._update_cursor_from_diff()
+
     def action_dec_context(self) -> None:
         self.session.adjust_context_lines(-1)
         self._refresh_top_bar()
@@ -1034,7 +1173,17 @@ class ReviewTuiApp(App[int]):
             self._execute_tool(tool)
 
     def on_key(self, event: Key) -> None:
-        in_editor = isinstance(self.focused, TextArea)
+        find_bar = self.query_one("#find_bar", Horizontal)
+        if event.key == "escape" and find_bar.display:
+            event.stop()
+            self._close_find_bar()
+            return
+        find_input = self.query_one("#find_input", Input)
+        if event.key == "shift+enter" and self.focused is find_input:
+            event.stop()
+            self.action_find_prev()
+            return
+        in_editor = isinstance(self.focused, (TextArea, Input))
         hk = self.session.config.hotkeys
         hotkey_actions = [
             (hk.rescan, self.action_rescan),

@@ -16,6 +16,7 @@ from reviewtool.diff import (
     compute_expand_dividers,
     extract_exact_word_at_column,
     extract_word_at_column,
+    find_substring_spans,
     find_word_occurrence_spans,
 )
 from reviewtool.models import (
@@ -74,6 +75,11 @@ class DiffOptionList(OptionList):
         self._active_row_idx: int = 0
         self._active_word: str = ""
         self._word_hit_rows: set[int] = set()
+        self._search_query: str = ""
+        self._search_case_sensitive: bool = False
+        self._search_matches: list[tuple[int, int, int]] = []
+        self._search_match_index: int = -1
+        self._search_spans_by_row: dict[int, list[tuple[int, int]]] = {}
         self._lexer: Lexer = get_lexer_for_path("")
 
     def render_file_diff(
@@ -92,6 +98,9 @@ class DiffOptionList(OptionList):
         self.selected_lines_by_hunk.clear()
         self._active_word = ""
         self._word_hit_rows.clear()
+        self._search_matches.clear()
+        self._search_spans_by_row.clear()
+        self._search_match_index = -1
         self.file_diff = file_diff
         self.render_mode = render_mode
         if colors is not None:
@@ -150,6 +159,8 @@ class DiffOptionList(OptionList):
             self._active_row_idx = target
             self.highlighted = target
             self._sync_word_occurrences(old_idx=target, new_idx=target)
+            if self._search_query:
+                self._recompute_search_matches(jump=False)
             if not reset_cursor and self.is_mounted:
                 self.scroll_to(y=saved_scroll_y, animate=False)
                 self.scroll_to_highlight()
@@ -342,6 +353,26 @@ class DiffOptionList(OptionList):
                     for pos in range(max(0, s_idx), min(n_chars, e_idx)):
                         char_bg[pos] = occ_bg
                         char_fg[pos] = occ_fg
+                        char_bold[pos] = True
+
+            search_spans = self._search_spans_by_row.get(row_index)
+            if search_spans:
+                match_bg = "#614d00" if self.dark_theme else "#ffe066"
+                match_fg = "#ffffff" if self.dark_theme else "#000000"
+                active_bg = "#c86400" if self.dark_theme else "#ff9632"
+                active_fg = "#ffffff" if self.dark_theme else "#000000"
+                active_match = (
+                    self._search_matches[self._search_match_index]
+                    if 0 <= self._search_match_index < len(self._search_matches)
+                    else None
+                )
+                for s_idx, e_idx in search_spans:
+                    is_cur_match = active_match == (row_index, s_idx, e_idx)
+                    m_bg = active_bg if is_cur_match else match_bg
+                    m_fg = active_fg if is_cur_match else match_fg
+                    for pos in range(max(0, s_idx), min(n_chars, e_idx)):
+                        char_bg[pos] = m_bg
+                        char_fg[pos] = m_fg
                         char_bold[pos] = True
 
             if 0 <= cursor_pos < n_chars:
@@ -605,3 +636,102 @@ class DiffOptionList(OptionList):
             next_starts[0] if next_starts else len(row.raw_code)
         )
         self.refresh_active_cursor()
+
+    def search_status(self) -> tuple[int, int]:
+        """Return `(current_1based, total)` for active diff search matches."""
+        total = len(self._search_matches)
+        if total == 0 or self._search_match_index < 0:
+            return (0, 0)
+        return (self._search_match_index + 1, total)
+
+    def set_search_query(
+        self,
+        query: str,
+        case_sensitive: bool = False,
+        jump: bool = True,
+    ) -> tuple[int, int]:
+        """Set active search query, highlight matches, and optionally jump to one."""
+        self._search_query = query
+        self._search_case_sensitive = case_sensitive
+        return self._recompute_search_matches(jump=jump)
+
+    def clear_search(self) -> None:
+        """Clear active search query and remove all search highlights."""
+        self.set_search_query(
+            "", case_sensitive=self._search_case_sensitive, jump=False
+        )
+
+    def _recompute_search_matches(self, jump: bool = True) -> tuple[int, int]:
+        old_hit_rows = set(self._search_spans_by_row.keys())
+        self._search_matches = []
+        self._search_spans_by_row = {}
+        self._search_match_index = -1
+
+        if self._search_query:
+            for idx, row in enumerate(self.rows):
+                if row.row_kind != "line" or not row.raw_code:
+                    continue
+                spans = find_substring_spans(
+                    row.raw_code,
+                    self._search_query,
+                    case_sensitive=self._search_case_sensitive,
+                )
+                if spans:
+                    self._search_spans_by_row[idx] = spans
+                    for s_idx, e_idx in spans:
+                        self._search_matches.append((idx, s_idx, e_idx))
+
+        if self._search_matches:
+            if jump:
+                cur_row = self.highlighted if self.highlighted is not None else 0
+                cur_col = max(0, self.word_col - 1)
+                chosen = 0
+                for m_idx, (r_idx, s_idx, _e_idx) in enumerate(
+                    self._search_matches
+                ):
+                    if r_idx > cur_row or (r_idx == cur_row and s_idx >= cur_col):
+                        chosen = m_idx
+                        break
+                self._search_match_index = chosen
+            else:
+                self._search_match_index = 0
+
+        dirty = old_hit_rows | set(self._search_spans_by_row.keys())
+        if jump and self._search_match_index >= 0:
+            self._jump_to_current_match(extra_dirty=dirty)
+        else:
+            for idx in sorted(dirty):
+                self._refresh_row_at(idx)
+
+        return self.search_status()
+
+    def step_search_match(self, delta: int) -> tuple[int, int]:
+        """Advance to the next (`delta=1`) or previous (`delta=-1`) search match."""
+        if not self._search_matches:
+            return (0, 0)
+        extra_dirty: set[int] = set()
+        if 0 <= self._search_match_index < len(self._search_matches):
+            extra_dirty.add(self._search_matches[self._search_match_index][0])
+        self._search_match_index = (
+            self._search_match_index + delta
+        ) % len(self._search_matches)
+        self._jump_to_current_match(extra_dirty=extra_dirty)
+        return self.search_status()
+
+    def _jump_to_current_match(
+        self, extra_dirty: set[int] | None = None
+    ) -> None:
+        if not (0 <= self._search_match_index < len(self._search_matches)):
+            return
+        m_row, m_start, _m_end = self._search_matches[self._search_match_index]
+        old_idx = self._active_row_idx
+        self._active_row_idx = m_row
+        self.word_col = m_start + 1
+        self.highlighted = m_row
+        self._sync_word_occurrences(old_idx=old_idx, new_idx=m_row)
+        dirty = set(extra_dirty) if extra_dirty else set()
+        dirty.add(m_row)
+        for idx in sorted(dirty):
+            self._refresh_row_at(idx)
+        if self.is_mounted:
+            self.scroll_to_highlight()

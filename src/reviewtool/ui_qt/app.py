@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -296,6 +297,48 @@ class MainWindow(QMainWindow):
 
         r_layout.addLayout(r_hdr)
 
+        self.find_bar = QWidget(self)
+        find_layout = QHBoxLayout(self.find_bar)
+        find_layout.setContentsMargins(0, 0, 0, 0)
+        find_layout.setSpacing(4)
+        self.find_input = QLineEdit(self.find_bar)
+        self.find_input.setPlaceholderText("Find in diff...")
+        self.find_input.textChanged.connect(self._on_find_text_changed)
+        self.find_input.returnPressed.connect(self._on_find_return_pressed)
+        find_layout.addWidget(self.find_input, stretch=1)
+
+        self.lbl_find_count = QLabel("", self.find_bar)
+        find_layout.addWidget(self.lbl_find_count)
+
+        self.chk_find_case = QCheckBox("Aa", self.find_bar)
+        self.chk_find_case.setToolTip("Match Case")
+        self.chk_find_case.toggled.connect(self._on_find_case_toggled)
+        find_layout.addWidget(self.chk_find_case)
+
+        self.btn_find_prev = QPushButton("Prev", self.find_bar)
+        self.btn_find_prev.clicked.connect(lambda: self._on_find_step(-1))
+        find_layout.addWidget(self.btn_find_prev)
+
+        self.btn_find_next = QPushButton("Next", self.find_bar)
+        self.btn_find_next.clicked.connect(lambda: self._on_find_step(1))
+        find_layout.addWidget(self.btn_find_next)
+
+        self.btn_find_close = QPushButton("×", self.find_bar)
+        self.btn_find_close.setFixedWidth(28)
+        self.btn_find_close.clicked.connect(self._close_find_bar)
+        find_layout.addWidget(self.btn_find_close)
+
+        self._find_esc_shortcut = QShortcut(
+            QKeySequence(Qt.Key.Key_Escape), self.find_bar
+        )
+        self._find_esc_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._find_esc_shortcut.activated.connect(self._close_find_bar)
+
+        self.find_bar.setVisible(False)
+        r_layout.addWidget(self.find_bar)
+
         self.diff_view = DiffViewWidget(self)
         self.diff_view.on_cursor_changed = self._on_diff_cursor_changed
         self.diff_view.on_expand_divider = self._on_expand_divider
@@ -521,22 +564,34 @@ class MainWindow(QMainWindow):
             sc_prev.activated.connect(lambda: self._on_step_unstaged(-1))
             self._hotkeys.append(sc_prev)
 
+        sc_find = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self)
+        sc_find.setContext(Qt.ShortcutContext.WindowShortcut)
+        sc_find.activated.connect(self._open_find_bar)
+        self._hotkeys.append(sc_find)
+
+        sc_find_next = QShortcut(QKeySequence("F3"), self)
+        sc_find_next.setContext(Qt.ShortcutContext.WindowShortcut)
+        sc_find_next.activated.connect(lambda: self._on_find_step(1))
+        self._hotkeys.append(sc_find_next)
+
+        sc_find_prev = QShortcut(QKeySequence("Shift+F3"), self)
+        sc_find_prev.setContext(Qt.ShortcutContext.WindowShortcut)
+        sc_find_prev.activated.connect(lambda: self._on_find_step(-1))
+        self._hotkeys.append(sc_find_prev)
+
     def _make_hotkey_cb(
         self, callback, key_str: str, allow_in_editor: bool
     ):
         def _invoke() -> None:
-            if (
-                not allow_in_editor
-                and self.txt_commit.hasFocus()
-                and "+" not in key_str
-            ):
+            in_text = self.txt_commit.hasFocus() or self.find_input.hasFocus()
+            if not allow_in_editor and in_text and "+" not in key_str:
                 return
             callback()
 
         return _invoke
 
     def _on_step_unstaged(self, delta: int) -> None:
-        if self.txt_commit.hasFocus():
+        if self.txt_commit.hasFocus() or self.find_input.hasFocus():
             return
         entry = self.session.select_adjacent_unstaged(delta)
         if entry is not None:
@@ -648,6 +703,79 @@ class MainWindow(QMainWindow):
             dark_theme=dark,
             colors=self.session.config.colors,
         )
+        if self.find_bar.isVisible():
+            cur_m, total_m = self.diff_view.search_status()
+            self._update_find_count_label(cur_m, total_m, self.find_input.text())
+
+    def _update_find_count_label(self, cur: int, total: int, query: str) -> None:
+        if not query:
+            self.lbl_find_count.setText("")
+            self.lbl_find_count.setStyleSheet("")
+        elif total == 0:
+            self.lbl_find_count.setText("0/0")
+            self.lbl_find_count.setStyleSheet("color: red; font-weight: bold;")
+        else:
+            self.lbl_find_count.setText(f"{cur}/{total}")
+            self.lbl_find_count.setStyleSheet("")
+
+    def _open_find_bar(self) -> None:
+        sel = self.diff_view.textCursor().selectedText()
+        if sel and "\u2029" not in sel:
+            self.find_input.setText(sel)
+        self.find_bar.setVisible(True)
+        self.find_input.setFocus()
+        self.find_input.selectAll()
+        query = self.find_input.text()
+        if query:
+            cur_m, total_m = self.diff_view.set_search_query(
+                query,
+                case_sensitive=self.chk_find_case.isChecked(),
+                jump=True,
+            )
+            self._update_find_count_label(cur_m, total_m, query)
+
+    def _close_find_bar(self) -> None:
+        if not self.find_bar.isVisible():
+            return
+        self.find_bar.setVisible(False)
+        self.diff_view.clear_search()
+        self._update_find_count_label(0, 0, "")
+        self.diff_view.setFocus()
+
+    def _on_find_text_changed(self, text: str) -> None:
+        cur_m, total_m = self.diff_view.set_search_query(
+            text,
+            case_sensitive=self.chk_find_case.isChecked(),
+            jump=True,
+        )
+        self._update_find_count_label(cur_m, total_m, text)
+
+    def _on_find_case_toggled(self, checked: bool) -> None:
+        text = self.find_input.text()
+        cur_m, total_m = self.diff_view.set_search_query(
+            text, case_sensitive=checked, jump=True
+        )
+        self._update_find_count_label(cur_m, total_m, text)
+
+    def _on_find_return_pressed(self) -> None:
+        mods = QApplication.keyboardModifiers()
+        delta = -1 if (mods & Qt.KeyboardModifier.ShiftModifier) else 1
+        self._on_find_step(delta)
+
+    def _on_find_step(self, delta: int) -> None:
+        if self.diff_view._search_query:
+            cur_m, total_m = self.diff_view.step_search_match(delta)
+            self._update_find_count_label(
+                cur_m, total_m, self.diff_view._search_query
+            )
+        elif self.find_bar.isVisible() and self.find_input.text():
+            query = self.find_input.text()
+            cur_m, total_m = self.diff_view.set_search_query(
+                query,
+                case_sensitive=self.chk_find_case.isChecked(),
+                jump=True,
+            )
+            self._update_find_count_label(cur_m, total_m, query)
 
     def _on_unstaged_selection_changed(
         self, current: QListWidgetItem | None, _previous: QListWidgetItem | None

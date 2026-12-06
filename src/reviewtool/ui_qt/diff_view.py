@@ -33,6 +33,7 @@ from reviewtool.diff import (
     compute_expand_dividers,
     extract_exact_word_at_column,
     extract_word_at_column,
+    find_substring_spans,
     find_word_occurrence_spans,
 )
 from reviewtool.models import (
@@ -93,6 +94,11 @@ class DiffViewWidget(QPlainTextEdit):
         self.dark_theme: bool = True
         self.colors: ColorSchemeConfig = DARK_COLOR_SCHEME
         self.tools: list[ToolSpec] = []
+        self._search_query: str = ""
+        self._search_case_sensitive: bool = False
+        self._search_matches: list[tuple[int, int, int]] = []
+        self._search_match_index: int = -1
+        self._last_highlight_word: str = ""
 
         self.gutter = LineNumberGutter(self)
         self.blockCountChanged.connect(self._update_gutter_width)
@@ -360,6 +366,8 @@ class DiffViewWidget(QPlainTextEdit):
         if colors is not None:
             self.colors = colors
         self.rows.clear()
+        self._search_matches.clear()
+        self._search_match_index = -1
         self.clear()
 
         bg_hex = self.colors.bg
@@ -410,6 +418,8 @@ class DiffViewWidget(QPlainTextEdit):
         self._update_gutter_width()
         self.gutter.update()
         self.verticalScrollBar().setValue(v_scroll)
+        if self._search_query:
+            self._recompute_search_matches(jump=False)
         self._handle_cursor_changed()
 
     def _append_info_row(self, message: str) -> None:
@@ -633,6 +643,7 @@ class DiffViewWidget(QPlainTextEdit):
             )
 
     def _highlight_current_line(self, highlight_word: str = "") -> None:
+        self._last_highlight_word = highlight_word
         extra: list[QTextEdit.ExtraSelection] = []
         selection = QTextEdit.ExtraSelection()
         cur_bg = QColor(
@@ -686,8 +697,122 @@ class DiffViewWidget(QPlainTextEdit):
                     occ_sel.cursor = occ_cur
                     extra.append(occ_sel)
 
+        if self._search_matches:
+            match_bg = QColor("#614d00" if self.colors.is_dark else "#ffe066")
+            match_fg = QColor("#ffffff" if self.colors.is_dark else "#000000")
+            active_bg = QColor("#c86400" if self.colors.is_dark else "#ff9632")
+            active_fg = QColor("#ffffff" if self.colors.is_dark else "#000000")
+            doc = self.document()
+            for m_idx, (r_idx, s_idx, e_idx) in enumerate(self._search_matches):
+                if r_idx < 0 or r_idx >= len(self.rows):
+                    continue
+                block = doc.findBlockByNumber(r_idx)
+                if not block.isValid():
+                    continue
+                b_pos = block.position() + self.rows[r_idx].prefix_len
+                m_sel = QTextEdit.ExtraSelection()
+                is_cur = m_idx == self._search_match_index
+                m_sel.format.setBackground(active_bg if is_cur else match_bg)
+                m_sel.format.setForeground(active_fg if is_cur else match_fg)
+                m_cur = QTextCursor(doc)
+                m_cur.setPosition(b_pos + s_idx)
+                m_cur.setPosition(b_pos + e_idx, QTextCursor.MoveMode.KeepAnchor)
+                m_sel.cursor = m_cur
+                extra.append(m_sel)
+
         self.setExtraSelections(extra)
         self.gutter.update()
+
+    def search_status(self) -> tuple[int, int]:
+        """Return `(current_1based, total)` for active diff search matches."""
+        total = len(self._search_matches)
+        if total == 0 or self._search_match_index < 0:
+            return (0, 0)
+        return (self._search_match_index + 1, total)
+
+    def set_search_query(
+        self,
+        query: str,
+        case_sensitive: bool = False,
+        jump: bool = True,
+    ) -> tuple[int, int]:
+        """Set active search query, highlight matches, and optionally jump to one."""
+        self._search_query = query
+        self._search_case_sensitive = case_sensitive
+        return self._recompute_search_matches(jump=jump)
+
+    def clear_search(self) -> None:
+        """Clear active search query and remove all search highlights."""
+        self.set_search_query(
+            "", case_sensitive=self._search_case_sensitive, jump=False
+        )
+
+    def _recompute_search_matches(self, jump: bool = True) -> tuple[int, int]:
+        self._search_matches = []
+        self._search_match_index = -1
+
+        if self._search_query:
+            for r_idx, row in enumerate(self.rows):
+                if row.row_kind != "line" or not row.raw_code:
+                    continue
+                spans = find_substring_spans(
+                    row.raw_code,
+                    self._search_query,
+                    case_sensitive=self._search_case_sensitive,
+                )
+                for s_idx, e_idx in spans:
+                    self._search_matches.append((r_idx, s_idx, e_idx))
+
+        if self._search_matches:
+            if jump:
+                cur = self.textCursor()
+                cur_row = cur.blockNumber()
+                row_prefix = (
+                    self.rows[cur_row].prefix_len
+                    if 0 <= cur_row < len(self.rows)
+                    else 0
+                )
+                cur_col = max(0, cur.positionInBlock() - row_prefix)
+                chosen = 0
+                for m_idx, (r_idx, s_idx, _e_idx) in enumerate(
+                    self._search_matches
+                ):
+                    if r_idx > cur_row or (r_idx == cur_row and s_idx >= cur_col):
+                        chosen = m_idx
+                        break
+                self._search_match_index = chosen
+            else:
+                self._search_match_index = 0
+
+        if jump and self._search_match_index >= 0:
+            self._jump_to_current_match()
+        else:
+            self._highlight_current_line(self._last_highlight_word)
+        return self.search_status()
+
+    def step_search_match(self, delta: int) -> tuple[int, int]:
+        """Advance to the next (`delta=1`) or previous (`delta=-1`) search match."""
+        if not self._search_matches:
+            return (0, 0)
+        self._search_match_index = (
+            self._search_match_index + delta
+        ) % len(self._search_matches)
+        self._jump_to_current_match()
+        return self.search_status()
+
+    def _jump_to_current_match(self) -> None:
+        if not (0 <= self._search_match_index < len(self._search_matches)):
+            return
+        r_idx, s_idx, _e_idx = self._search_matches[self._search_match_index]
+        block = self.document().findBlockByNumber(r_idx)
+        if not block.isValid():
+            return
+        pos = block.position() + self.rows[r_idx].prefix_len + s_idx
+        cur = self.textCursor()
+        cur.setPosition(pos)
+        self.setTextCursor(cur)
+        self.ensureCursorVisible()
+        self._highlight_current_line(self._last_highlight_word)
 
     def current_hunk_and_selected_lines(
         self,

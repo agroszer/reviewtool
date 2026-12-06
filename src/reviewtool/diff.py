@@ -534,3 +534,14 @@ def find_word_occurrence_spans(
         return []
     pattern = re.compile(rf"\b{re.escape(word)}\b")
     return [m.span() for m in pattern.finditer(line_text)]
+
+
+def find_substring_spans(
+    line_text: str, query: str, case_sensitive: bool = False
+) -> list[tuple[int, int]]:
+    """Return non-overlapping `(start, end)` spans of `query` in `line_text`."""
+    if not line_text or not query:
+        return []
+    flags = 0 if case_sensitive else re.IGNORECASE
+    pattern = re.compile(re.escape(query), flags)
+    return [m.span() for m in pattern.finditer(line_text)]

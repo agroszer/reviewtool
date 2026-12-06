@@ -7,6 +7,7 @@ from reviewtool.diff import (
     expand_divider_in_diff,
     extract_exact_word_at_column,
     extract_word_at_column,
+    find_substring_spans,
     find_word_occurrence_spans,
     parse_unified_diff,
 )
@@ -101,3 +102,12 @@ def test_extract_word_at_column() -> None:
     assert find_word_occurrence_spans(
         "foo = foo_bar + foo(foo)", "foo"
     ) == [(0, 3), (16, 19), (20, 23)]
+
+
+def test_find_substring_spans() -> None:
+    line = "Foo = foo_bar + FOO(a+b)"
+    assert find_substring_spans(line, "foo") == [(0, 3), (6, 9), (16, 19)]
+    assert find_substring_spans(line, "foo", case_sensitive=True) == [(6, 9)]
+    assert find_substring_spans(line, "a+b") == [(20, 23)]
+    assert find_substring_spans(line, "") == []
+    assert find_substring_spans("", "foo") == []
